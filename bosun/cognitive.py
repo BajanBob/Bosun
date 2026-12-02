@@ -9,12 +9,16 @@ which lets it flag new signals and rank the busiest channels.
 from __future__ import annotations
 
 import csv
+import itertools
 import time
+from collections import deque
 from dataclasses import dataclass, field
 
 import numpy as np
 
-from . import dsp
+from . import dsp, tracking
+
+_ids = itertools.count(1)
 
 
 @dataclass
@@ -29,6 +33,10 @@ class TrackedSignal:
     frames_total: int = 1
     best_snr_db: float = 0.0
     last_snr_db: float = 0.0
+    id: int = field(default_factory=lambda: next(_ids))
+    # (time, centre Hz, SNR dB) per frame heard, for Doppler and trails.
+    history: deque = field(default_factory=lambda: deque(maxlen=1200))
+    motion: tracking.Motion | None = None
 
     @property
     def activity(self) -> float:
@@ -57,11 +65,25 @@ class CognitiveReceiver:
         self.signals: list[TrackedSignal] = []
         self.frames = 0
         self._span: tuple[float, float, int] | None = None
+        # True (transmit) frequencies the user has told us, for Doppler direction.
+        self.true_freqs: dict[float, str] = {}
 
     def reset(self) -> None:
         self.floor = self.occupancy = None
         self.signals.clear()
         self.frames = 0
+
+    def set_true_frequency(self, hz: float, name: str = "set by you") -> None:
+        self.true_freqs[float(hz)] = name
+        for s in self.signals:
+            s.motion = None
+
+    def update_motion(self, sig: TrackedSignal) -> None:
+        ref = tracking.known_transmitter(sig.center_hz, self.true_freqs)
+        m = tracking.analyse(list(sig.history), true_hz=ref[0] if ref else None,
+                             reference=ref[1] if ref else None)
+        m.safety = tracking.safety_channel(sig.center_hz, sig.bandwidth_hz)
+        sig.motion = m
 
     @property
     def threshold_db(self) -> float:
@@ -102,18 +124,24 @@ class CognitiveReceiver:
             match = next((s for s in self.signals
                           if abs(s.center_hz - det.center_hz) <= tol), None)
             if match is None:
-                self.signals.append(TrackedSignal(
-                    det.center_hz, det.bandwidth_hz, det.kind, det.hint,
-                    best_snr_db=det.snr_db, last_snr_db=det.snr_db))
+                sig = TrackedSignal(det.center_hz, det.bandwidth_hz, det.kind, det.hint,
+                                    best_snr_db=det.snr_db, last_snr_db=det.snr_db)
+                sig.history.append((now, det.center_hz, det.snr_db))
+                self.update_motion(sig)
+                self.signals.append(sig)
                 continue
+            match.history.append((now, det.center_hz, det.snr_db))
             match.last_seen = now
             match.frames_seen += 1
             match.last_snr_db = det.snr_db
             match.best_snr_db = max(match.best_snr_db, det.snr_db)
-            # Refine the estimate slowly.
-            match.center_hz += 0.2 * (det.center_hz - match.center_hz)
+            # Refine the estimate slowly; follow a drifting (Doppler) signal faster.
+            moving = match.motion is not None and match.motion.moving
+            match.center_hz += (0.6 if moving else 0.2) * (det.center_hz - match.center_hz)
             match.bandwidth_hz += 0.2 * (det.bandwidth_hz - match.bandwidth_hz)
             match.kind, match.hint = det.kind, det.hint
+            if self.frames % 5 == 0 or match.motion is None:
+                self.update_motion(match)
 
     def new_signals(self, within_s: float = 5.0) -> list[TrackedSignal]:
         now = time.time()
@@ -128,13 +156,19 @@ class CognitiveReceiver:
         with open(path, "w", newline="", encoding="utf-8") as fh:
             w = csv.writer(fh)
             w.writerow(["frequency_mhz", "bandwidth_khz", "type", "what_it_may_be",
-                        "best_snr_db", "busy_percent", "first_heard_utc", "last_heard_utc"])
+                        "best_snr_db", "busy_percent", "first_heard_utc", "last_heard_utc",
+                        "target", "motion", "drift_hz_per_s", "strength_trend",
+                        "safety_channel"])
             for s in self.ranked():
                 w.writerow([f"{s.center_hz / 1e6:.6f}", f"{s.bandwidth_hz / 1e3:.2f}",
                             s.kind, s.hint, f"{s.best_snr_db:.1f}",
                             f"{100 * s.activity:.0f}",
                             time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(s.first_seen)),
-                            time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(s.last_seen))])
+                            time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(s.last_seen)),
+                            s.id, s.motion.describe() if s.motion else "",
+                            f"{s.motion.drift_hz_s:.2f}" if s.motion else "",
+                            s.motion.describe_trend() if s.motion else "",
+                            (s.motion.safety or "") if s.motion else ""])
         return len(self.signals)
 
 

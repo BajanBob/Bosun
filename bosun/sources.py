@@ -47,7 +47,7 @@ class DemoSource(IQSource):
         # (absolute Hz, amplitude, kind, on?)
         return [
             (145.500e6, 0.05, "fm", (now % 6) < 3.5),          # repeater keying
-            (145.800e6, 0.02, "cw", True),                      # beacon
+            (145.800e6 + self.pass_shift(now), 0.02, "cw", True),  # satellite pass (Doppler)
             (144.390e6, 0.015, "fm", (now % 10) < 1.2),          # packet burst
             (146.520e6, 0.03, "fm", (now % 9) > 5),
             (100.1e6, 0.2, "wfm", True),                        # FM broadcast
@@ -56,6 +56,13 @@ class DemoSource(IQSource):
             (145.900e6, 0.03, "sstv", True),                    # SSTV picture loop
             (7.100e6, 0.03, "ssb", (now % 5) < 3),
         ]
+
+    @staticmethod
+    def pass_shift(now: float) -> float:
+        """Doppler shift of a simulated low-orbit satellite on 145.800 MHz: a pass
+        every 2 minutes, +3.3 kHz while approaching, -3.3 kHz moving away."""
+        tau = now % 120.0
+        return -3300.0 * float(np.tanh((tau - 60.0) / 15.0))
 
     _sstv_audio: np.ndarray | None = None
 

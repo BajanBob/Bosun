@@ -7,12 +7,12 @@ import queue
 import threading
 import time
 import tkinter as tk
-from tkinter import filedialog, ttk
+from tkinter import filedialog, simpledialog, ttk
 
 import numpy as np
 from PIL import ImageTk
 
-from .. import chirp, dsp
+from .. import chirp, dsp, tracking
 from ..cognitive import CognitiveReceiver, Sweeper
 from ..recorder import IQRecorder, SDRAudioRecorder, recordings_dir, stamp
 from ..render import SpectrumView
@@ -39,6 +39,7 @@ class SpectrumTab(ttk.Frame):
         self.source = None
         self.view = SpectrumView(860, 380)
         self.cog = CognitiveReceiver()
+        self.watch = tracking.Watch()
         self.frames: queue.Queue = queue.Queue(maxsize=3)
         self._stop = threading.Event()
         self._worker: threading.Thread | None = None
@@ -112,6 +113,15 @@ class SpectrumTab(ttk.Frame):
         self.sens = tk.DoubleVar(value=0.5)
         tip(ttk.Scale(det, from_=0, to=1, variable=self.sens, length=80), "sensitivity").pack(
             side="left", padx=(2, PAD * 2))
+        self.doppler = tk.BooleanVar(value=True)
+        self.trails = tk.BooleanVar(value=True)
+        self.safety = tk.BooleanVar(value=True)
+        tip(ttk.Checkbutton(det, text="Doppler colours", variable=self.doppler),
+            "doppler").pack(side="left")
+        tip(ttk.Checkbutton(det, text="Trails", variable=self.trails), "trails").pack(
+            side="left", padx=PAD)
+        tip(ttk.Checkbutton(det, text="Safety watch", variable=self.safety,
+                            command=self._safety_changed), "safety_watch").pack(side="left")
         det = ttk.Frame(self)
         det.grid(row=2, column=0, sticky="ew", pady=(PAD, 0))
         tip(ttk.Button(det, text="Capture PNG", command=self.capture), "capture").pack(
@@ -165,15 +175,20 @@ class SpectrumTab(ttk.Frame):
         self._readout_label = ttk.Label(lower, textvariable=self.readout, anchor="w",
                                         wraplength=900, justify="left")
         self._readout_label.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 4))
-        cols = ("freq", "type", "snr", "busy", "seen")
+        cols = ("id", "freq", "type", "snr", "busy", "motion", "trend", "seen")
         self.table = ttk.Treeview(lower, columns=cols, show="headings", height=6)
-        for c, label, w in (("freq", "Frequency (MHz)", 120), ("type", "Type", 150),
-                            ("snr", "Best SNR", 70), ("busy", "Busy", 60),
-                            ("seen", "Status", 160)):
+        for c, label, w in (("id", "#", 36), ("freq", "Frequency (MHz)", 110),
+                            ("type", "Type", 140), ("snr", "Best SNR", 64),
+                            ("busy", "Busy", 50), ("motion", "Motion", 200),
+                            ("trend", "Strength", 110), ("seen", "Status", 150)):
             self.table.heading(c, text=label)
             self.table.column(c, width=w, anchor="w")
         self.table.tag_configure("new", foreground="#d6336c")
         self.table.tag_configure("off", foreground="#888")
+        self.table.tag_configure("approaching", foreground="#d62828")
+        self.table.tag_configure("receding", foreground="#2b9348")
+        self.table.tag_configure("moving", foreground="#e07a00")
+        self.table.tag_configure("safety", foreground="#c0189a")
         self.table.grid(row=1, column=0, sticky="nsew")
         tip(self.table, "signals")
         self.table.bind("<Double-Button-1>", self._pick_row)
@@ -185,6 +200,12 @@ class SpectrumTab(ttk.Frame):
         tip(ttk.Button(side, text="Save as channels", command=self.export_chirp),
             "export_chirp").pack(fill="x", pady=2)
         ttk.Button(side, text="Clear log", command=self.cog.reset).pack(fill="x")
+        ttk.Separator(side).pack(fill="x", pady=PAD)
+        tip(ttk.Button(side, text="Guard zone...", command=self.add_zone), "guard_zone").pack(
+            fill="x")
+        ttk.Button(side, text="Clear zones", command=self.clear_zones).pack(fill="x", pady=2)
+        tip(ttk.Button(side, text="Set true freq...", command=self.set_true_freq),
+            "true_freq").pack(fill="x")
         ttk.Separator(side).pack(fill="x", pady=PAD)
         ttk.Label(side, text="Sweep MHz").pack(anchor="w")
         row = ttk.Frame(side)
@@ -389,6 +410,8 @@ class SpectrumTab(ttk.Frame):
         self._ticks = getattr(self, "_ticks", 0) + 1
         if self._ticks % 12 == 0 and self.cog.signals:
             self._refresh_table()
+        if self._ticks % 6 == 0 and self.cognitive.get() and self._worker is not None:
+            self._check_watch()
         self.after(80, self._tick)
 
     def _draw(self) -> None:
@@ -400,9 +423,12 @@ class SpectrumTab(ttk.Frame):
             title = f"{self.source.name}  centre {centre / 1e6:.4f} MHz"
             if self._wide():
                 title += f"  ·  {self.span.get()}"
+        colours, labels, trails = self._target_styles()
+        zones = [(z.lo_hz, z.hi_hz, z.label(), (120, 200, 255)) for z in self.watch.zones]
         img = self.view.image(detections=self.detections, floor_db=getattr(self, "_floor", None),
                               title=title, marker_hz=self.selected_hz,
-                              new_hz=self._near_new(new))
+                              new_hz=self._near_new(new), colours=colours, labels=labels,
+                              trails=trails, zones=zones)
         if self.video_rec is not None:
             with contextlib.suppress(Exception):
                 self.video_rec.add(img)
@@ -434,6 +460,118 @@ class SpectrumTab(ttk.Frame):
                 out.add(d.center_hz)
         return out
 
+    # ---------------------------------------------------------------- targets
+    def _signal_for(self, det):
+        tol = max(det.bandwidth_hz * 0.75, 2_000)
+        best = None
+        for s in list(self.cog.signals):
+            dist = abs(s.center_hz - det.center_hz)
+            if dist <= tol and (best is None or dist < abs(best.center_hz - det.center_hz)):
+                best = s
+        return best
+
+    def _target_styles(self):
+        """Colours and labels per detection, plus trails, from the tracker."""
+        colours, labels, trails = {}, {}, []
+        if not self.cognitive.get():
+            return colours, labels, trails
+        doppler, show_trails, safety = (bool(self.doppler.get()), bool(self.trails.get()),
+                                        bool(self.safety.get()))
+        for det in self.detections:
+            sig = self._signal_for(det)
+            if sig is None:
+                continue
+            m = sig.motion
+            rgb = self._colour(m, doppler, safety)
+            if rgb is not None:
+                colours[det.center_hz] = rgb
+            label = f"{sig.id} {det.kind}"
+            if m is not None and m.state in ("approaching", "passing"):
+                label += " IN"
+            elif m is not None and m.state == "receding":
+                label += " OUT"
+            elif m is not None and m.state == "moving":
+                label += " ~"
+            labels[det.center_hz] = label
+        if show_trails:
+            now = time.time()
+            for sig in list(self.cog.signals):
+                if not sig.active:
+                    continue
+                pts = [(t, hz) for t, hz, _snr in list(sig.history) if now - t < 120]
+                if len(pts) >= 2:
+                    trails.append((self._colour(sig.motion, doppler, safety)
+                                   or (200, 200, 200), pts))
+        return colours, labels, trails
+
+    @staticmethod
+    def _colour(m, doppler: bool, safety: bool):
+        if m is None:
+            return None
+        if safety and m.safety:
+            return tracking.COLOURS["safety"]
+        if doppler:
+            return tracking.COLOURS.get(m.state, tracking.COLOURS["steady"])
+        return None
+
+    def _safety_changed(self) -> None:
+        self.watch.safety = bool(self.safety.get())
+
+    def _check_watch(self) -> None:
+        alerts = self.watch.check(list(self.cog.signals))
+        if not alerts:
+            return
+        with contextlib.suppress(Exception):
+            self.bell()
+        self.app.say("ALERT: " + "  |  ".join(a.text() for a in alerts[:3]))
+        self.alerts = (getattr(self, "alerts", []) + alerts)[-200:]
+
+    def add_zone(self) -> None:
+        if self.selected_hz is not None:
+            lo, hi = self.selected_hz - 12.5e3, self.selected_hz + 12.5e3
+            default = f"{lo / 1e6:.4f}-{hi / 1e6:.4f}"
+        else:
+            default = "156.0-162.1"
+        text = simpledialog.askstring(
+            "Guard zone", "Alarm when a new signal appears between (MHz, e.g. "
+            "156.0-162.1). Optional name after a comma:", initialvalue=default,
+            parent=self)
+        if not text:
+            return
+        rng, _, name = text.partition(",")
+        try:
+            lo_s, hi_s = rng.replace(" ", "").split("-", 1)
+            lo, hi = float(lo_s) * 1e6, float(hi_s) * 1e6
+        except ValueError:
+            self.app.say("Type the zone as two frequencies in MHz, e.g. 156.0-162.1")
+            return
+        z = self.watch.add_zone(lo, hi, name.strip())
+        self.app.say(f"Guard zone {z.label()} set. Bosun will alert when a signal appears "
+                     "in it.")
+
+    def clear_zones(self) -> None:
+        self.watch.clear()
+        self.app.say("Guard zones cleared.")
+
+    def set_true_freq(self) -> None:
+        hz = self.selected_hz
+        default = f"{hz / 1e6:.5f}" if hz else ""
+        text = simpledialog.askstring(
+            "True frequency", "The transmitter's real frequency in MHz (e.g. a satellite's "
+            "published downlink). Bosun compares the received frequency with it to tell "
+            "whether the transmitter is approaching or moving away:",
+            initialvalue=default, parent=self)
+        if not text:
+            return
+        try:
+            true_hz = float(text.replace(",", ".")) * 1e6
+        except ValueError:
+            self.app.say("Type a frequency in MHz.")
+            return
+        self.cog.set_true_frequency(true_hz)
+        self.app.say(f"True frequency {true_hz / 1e6:.5f} MHz set. Signals near it now show "
+                     "approaching / moving away.")
+
     def _resized(self, event) -> None:
         self.view.resize(event.width, event.height)
         self._resized_readout(event.width)
@@ -446,10 +584,29 @@ class SpectrumTab(ttk.Frame):
             status = "on now" if s.active else f"last heard {ago:.0f}s ago"
             if id(s) in new:
                 status = "NEW - " + status
-            self.table.insert("", "end", iid=f"{s.center_hz:.0f}", values=(
-                f"{s.center_hz / 1e6:.5f}", s.kind, f"{s.best_snr_db:.0f} dB",
-                f"{s.activity:.0%}", status),
-                tags=("new",) if id(s) in new else (() if s.active else ("off",)))
+            m = s.motion
+            motion = m.describe() if m else ""
+            if m and m.safety:
+                motion = f"{m.safety}; {motion}"
+            if id(s) in new:
+                tags = ("new",)
+            elif not s.active:
+                tags = ("off",)
+            elif m and m.safety:
+                tags = ("safety",)
+            elif m and m.state in ("approaching", "passing"):
+                tags = ("approaching",)
+            elif m and m.state in ("receding", "moving"):
+                tags = (m.state,)
+            else:
+                tags = ()
+            iid = f"{s.center_hz:.0f}"
+            if self.table.exists(iid):
+                iid = f"{iid}-{s.id}"
+            self.table.insert("", "end", iid=iid, values=(
+                s.id, f"{s.center_hz / 1e6:.5f}", s.kind, f"{s.best_snr_db:.0f} dB",
+                f"{s.activity:.0%}", motion, m.describe_trend() if m else "", status),
+                tags=tags)
 
     # ---------------------------------------------------------------- hover / click
     def _describe_at(self, hz: float) -> str:
@@ -461,6 +618,14 @@ class SpectrumTab(ttk.Frame):
             if abs(d.center_hz - hz) <= max(d.bandwidth_hz / 2, 1500):
                 text += (f"  ·  {d.kind}, about {d.bandwidth_hz / 1e3:.1f} kHz wide, "
                          f"{d.snr_db:.0f} dB above the noise. {d.hint}.")
+                sig = self._signal_for(d)
+                if sig is not None and sig.motion is not None:
+                    m = sig.motion
+                    text += f"  Target {sig.id}: {m.describe()}, {m.describe_trend()}."
+                    if m.safety:
+                        text += f" {m.safety}."
+                    if m.reference:
+                        text += f" Measured against {m.reference}."
                 break
         return text
 
@@ -496,7 +661,7 @@ class SpectrumTab(ttk.Frame):
     def _pick_row(self, _e=None) -> None:
         sel = self.table.selection()
         if sel:
-            hz = float(sel[0])
+            hz = float(sel[0].split("-")[0])
             if self.source is not None and abs(hz - self.source.center_hz) > self.source.rate / 2:
                 self.retune(hz)
             self.select(hz)

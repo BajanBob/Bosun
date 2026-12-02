@@ -56,6 +56,19 @@ TIPS = {
     "cognitive": "Cognitive receiver: learns the band over time, follows the real noise "
                  "floor, keeps a log of every signal and how busy it is, and flags new ones in "
                  "pink.",
+    "doppler": "Doppler colours: signals that drift in frequency are moving relative to you "
+               "(satellites, aircraft, vessels). Red = approaching, green = moving away "
+               "(needs the true frequency), orange = moving, yellow = steady.",
+    "trails": "Draw a line on the waterfall showing where each tracked signal has been "
+              "over the last two minutes.",
+    "safety_watch": "Always watch the international distress and safety channels (Ch 16, "
+                    "Ch 70 DSC, AIS, 121.5, 243, 406 MHz beacons, HF distress) and alert "
+                    "when one is active. Shown in magenta.",
+    "guard_zone": "Set a frequency range. Bosun sounds an alert when a new signal "
+                  "appears in it.",
+    "true_freq": "Tell Bosun a transmitter's real frequency (e.g. a satellite downlink). "
+                 "Then it can say whether that transmitter is approaching or moving away, "
+                 "how fast, and when it will be closest.",
     "sensitivity": "How weak a signal must be before Bosun ignores it. Higher finds weaker "
                    "signals but may mark noise.",
     "capture": "Save the spectrum and waterfall as a PNG picture in 'Bosun Recordings'.",

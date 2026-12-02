@@ -54,6 +54,30 @@ Library:
     radio.connect()
     radio.set_frequency(144_300_000)
 
+## Signal tracking (Doppler, trails, guard zones)
+
+Ideas taken from marine Doppler radar and applied to received radio signals
+(Bosun only receives; it is not a radar and does not connect to one):
+
+- **Doppler colours.** Every tracked signal is numbered and its frequency drift
+  measured. Drift means the transmitter is moving relative to you. When the
+  true transmit frequency is known (ISS 145.800 / 145.825 built in, or *Set
+  true freq...*), Bosun shows approaching (red, "IN") or moving away (green,
+  "OUT"), the radial speed, and an estimate of the time to closest approach from
+  a fly-by curve fitted to the pass. Unknown drifting signals are orange.
+- **Trails.** A line on the waterfall shows where each signal has been over the
+  last two minutes.
+- **Strength trend.** Getting stronger or weaker, in dB per minute.
+- **Guard zones.** Alert (sound and message) when a new signal appears in a
+  frequency range you set.
+- **Safety watch.** International distress and safety channels are always
+  watched and shown in magenta: 2182 kHz and HF GMDSS voice, 121.5, 123.1,
+  156.3 (Ch 6), 156.525 (Ch 70 DSC), 156.8 (Ch 16), AIS 1/2, 243 and the
+  406 MHz Cospas-Sarsat beacon band.
+
+The demo source includes a simulated satellite pass on 145.800 MHz every two
+minutes so you can see it work without hardware.
+
 ## Downloads
 
 **[Latest release: Windows, Linux and Android downloads](https://github.com/BajanBob/Bosun/releases/latest)**

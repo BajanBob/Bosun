@@ -48,7 +48,7 @@ def test_cognitive_tracks_and_ranks():
     for _ in range(10):
         off, p = dsp.psd(src.read(16384), src.rate)
         cog.process(off, p, src.center_hz)
-    assert any(abs(s.center_hz - 145.8e6) < 3e3 for s in cog.ranked())
+    assert any(abs(s.center_hz - 145.8e6) < 4e3 for s in cog.ranked())
     assert cog.new_signals()
 
 

@@ -114,7 +114,7 @@ class BosunMobile(toga.App):
         self.sdr_btn = toga.Button("Start", on_press=self._sdr_toggle, style=Pack(flex=1))
         self.sdr_view = toga.ImageView(style=Pack(height=280, margin_top=GAP))
         self.sdr_info = toga.Label("Plug the RTL-SDR in with a USB OTG adapter, then Start.")
-        self.sdr_table = toga.Table(columns=["MHz", "Type", "SNR", "Busy"],
+        self.sdr_table = toga.Table(columns=["#", "MHz", "Type", "SNR", "Busy", "Motion"],
                                     on_select=self._sdr_pick, style=Pack(height=220))
         return toga.Box(style=Pack(direction=COLUMN, margin=10), children=[
             toga.Label("Live spectrum and automatic signal detection. On this phone the "
@@ -285,13 +285,26 @@ class BosunMobile(toga.App):
     def _sdr_refresh_table(self, dets) -> None:
         sigs = self.cog.ranked()[:40]
         self._sdr_rows = sigs
-        self.sdr_table.data = [(f"{s.center_hz / 1e6:.4f}", s.kind,
-                                f"{s.best_snr_db:.0f} dB", f"{s.activity:.0%}")
+        def motion(s) -> str:
+            m = s.motion
+            if m is None:
+                return ""
+            text = m.describe()
+            return f"{m.safety}: {text}" if m.safety else text
+
+        self.sdr_table.data = [(str(s.id), f"{s.center_hz / 1e6:.4f}", s.kind,
+                                f"{s.best_snr_db:.0f} dB", f"{s.activity:.0%}", motion(s))
                                for s in sigs]
+        if not hasattr(self, "_watch"):
+            from bosun.tracking import Watch
+            self._watch = Watch()
+        alerts = self._watch.check(self.cog.signals)
         src = self.sdr_source
         if src is not None:
             self.sdr_info.text = (f"{src.name}  {src.center_hz / 1e6:.4f} MHz  "
                                   f"{len(dets)} signal(s) now, {len(self.cog.signals)} logged")
+        if alerts:
+            self.sdr_info.text = "ALERT: " + "  |  ".join(a.text() for a in alerts[:2])
 
     async def _sdr_pick(self, widget) -> None:
         row_ = widget.selection

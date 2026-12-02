@@ -61,6 +61,7 @@ class SpectrumView:
         self.font = _font(11)
         self.last: tuple[np.ndarray, np.ndarray] | None = None
         self.auto_range = True
+        self.row_times: list[float] = []  # when each waterfall row was added, newest first
 
     @property
     def plot_w(self) -> int:
@@ -71,6 +72,7 @@ class SpectrumView:
             self.width, self.height = width, height
             self.spec_h = int(height * 0.45)
             self.water = None
+            self.row_times = []
 
     def x_to_hz(self, x: float) -> float | None:
         if self.last is None or x < self.left:
@@ -105,12 +107,25 @@ class SpectrumView:
         water_h = self.height - self.spec_h - self.bottom
         if self.water is None or self.water.shape != (water_h, self.plot_w):
             self.water = np.full((max(water_h, 1), self.plot_w), self.db_min, np.float32)
+            self.row_times = []
         self.water = np.roll(self.water, 1, axis=0)
         self.water[0] = row
+        self.row_times.insert(0, _dt.datetime.now().timestamp())
+        del self.row_times[self.water.shape[0]:]
+
+    def time_to_row(self, t: float) -> int | None:
+        """Waterfall row (0 = newest) closest to time t, or None if off screen."""
+        rt = self.row_times
+        if not rt or t < rt[-1] - 0.5 or t > rt[0] + 1.0:
+            return None
+        # row_times is descending
+        i = int(np.searchsorted(-np.asarray(rt), -t))
+        return min(i, len(rt) - 1)
 
     def image(self, detections=None, floor_db: np.ndarray | None = None,
               title: str = "", marker_hz: float | None = None,
-              new_hz: set | None = None) -> Image.Image:
+              new_hz: set | None = None, colours: dict | None = None,
+              labels: dict | None = None, trails=None, zones=None) -> Image.Image:
         img = Image.new("RGB", (self.width, self.height), BG)
         d = ImageDraw.Draw(img)
         if self.last is None:
@@ -161,6 +176,28 @@ class SpectrumView:
             wf = Image.fromarray(PALETTE[(norm * 255).astype(np.uint8)], "RGB")
             img.paste(wf, (self.left, self.spec_h))
 
+        # Guard zones: shaded bands across the spectrum with their name.
+        for lo, hi, name, rgb in zones or []:
+            if hi < f0 or lo > f1:
+                continue
+            x0, x1 = max(fx(lo), self.left), min(fx(hi), self.width)
+            d.rectangle([x0, top, max(x1, x0 + 1), top + sh], outline=rgb)
+            d.line([(x0, self.spec_h), (x0, self.height - self.bottom)], fill=rgb)
+            d.line([(x1, self.spec_h), (x1, self.height - self.bottom)], fill=rgb)
+            d.text((x0 + 3, top + sh - 28), name, fill=rgb, font=self.font)
+
+        # Trails: where each tracked signal has been, drawn over the waterfall.
+        if trails and self.water is not None:
+            for rgb, pts in trails:
+                line = []
+                for t, hz in pts:
+                    r = self.time_to_row(t)
+                    if r is None or not f0 <= hz <= f1:
+                        continue
+                    line.append((fx(hz), self.spec_h + r))
+                if len(line) >= 2:
+                    d.line(line, fill=rgb, width=1)
+
         # Markers for every signal; text labels only where they fit, strongest
         # first, on up to three rows, so labels never print over each other.
         rows: list[list[tuple[float, float]]] = [[], [], []]
@@ -170,9 +207,11 @@ class SpectrumView:
             if not self.left <= x <= self.width:
                 continue
             half = max(det.bandwidth_hz / span * self.plot_w / 2, 2)
-            colour = NEW if new_hz and det.center_hz in new_hz else MARK
+            colour = (colours or {}).get(det.center_hz, MARK)
+            if new_hz and det.center_hz in new_hz:
+                colour = NEW
             d.rectangle([x - half, top, x + half, top + 4], fill=colour)
-            label = det.kind
+            label = (labels or {}).get(det.center_hz, det.kind)
             w = d.textlength(label, font=self.font) if hasattr(d, "textlength") else 7 * len(label)
             lx0 = min(max(x + 3, self.left), self.width - w - 2)
             lx1 = lx0 + w + 6
