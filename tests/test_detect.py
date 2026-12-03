@@ -11,8 +11,9 @@ def fake_radio(kind, right_baud, reply_id=None, addr=None):
                 return b"\x00\xff" if data else b""  # garbage at the wrong speed
             if kind == "cat" and data == b"ID;":
                 return f"ID{reply_id};".encode()
-            if kind == "civ" and data == bytes([0xFE, 0xFE, addr, 0x03, 0xFD]):
-                return bytes([0xFE, 0xFE, 0xE0, addr, 0x03, 0, 0, 0x50, 0x45, 1, 0xFD])
+            if kind == "civ" and data == bytes([0xFE, 0xFE, addr, 0xE0, 0x03, 0xFD]):
+                # Like a real Icom on USB: echo of our command, then the reply.
+                return data + bytes([0xFE, 0xFE, 0xE0, addr, 0x03, 0, 0, 0x50, 0x45, 1, 0xFD])
             return b""
         return NullTransport(responder=respond)
     return factory

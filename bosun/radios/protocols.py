@@ -47,13 +47,22 @@ class Codec(ABC):
 
 
 class CivCodec(Codec):
-    """Icom CI-V, addressed, FD-terminated."""
+    """Icom CI-V: FE FE <to> <from> <cmd> [data] FD.
+
+    Commands go to the radio's address from the controller (E0). Replies come
+    back to E0 from the radio. On a shared CI-V bus and over Icom's USB port the
+    radio also echoes our own command back; those frames are dropped here.
+    """
+
+    OK = 0xFB
+    NG = 0xFA
 
     def __init__(self, radio_addr: int, controller_addr: int = 0xE0) -> None:
         self.radio_addr, self.controller_addr = radio_addr, controller_addr
 
     def frame(self, cmd: bytes, payload: bytes = b"") -> bytes:
-        return CIV_PREAMBLE + bytes([self.radio_addr]) + cmd + payload + CIV_EOFRAME
+        return (CIV_PREAMBLE + bytes([self.radio_addr, self.controller_addr]) + cmd
+                + payload + CIV_EOFRAME)
 
     def split(self, buffer: bytes) -> tuple[list[bytes], bytes]:
         frames = []
@@ -64,15 +73,12 @@ class CivCodec(Codec):
             end = buffer.find(CIV_EOFRAME, start + 2)
             if end < 0:
                 return frames, buffer[start:]
-            body = buffer[start + 2 : end]
+            body = buffer[start + 2 : end].lstrip(b"\xfe")
             buffer = buffer[end + 1 :]
-            # Replies normally carry destination (controller) then source
-            # (radio). Some adapters omit the destination and expose only the
-            # radio address. Drop controller-only echoes and unrelated frames.
+            # Keep only replies addressed to us from this radio. Our own echo
+            # (to radio, from us) and traffic for other radios are dropped.
             if len(body) >= 3 and body[0] == self.controller_addr and body[1] == self.radio_addr:
                 frames.append(body[2:])
-            elif len(body) >= 2 and body[0] == self.radio_addr:
-                frames.append(body[1:])
 
 
 class AsciiCatCodec(Codec):

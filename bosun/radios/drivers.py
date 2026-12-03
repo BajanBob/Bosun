@@ -67,14 +67,46 @@ class IcomBase(RadioBase):
     def _do_set_frequency(self, hz: float) -> None:
         self._send(CIV_FREQ, bcd_encode(int(round(hz)), 5))
 
+    def _reply(self, cmd: bytes, payload: bytes = b"", min_len: int = 2) -> bytes:
+        """Send a CI-V query and return the reply frame for that command."""
+        frames = self._query(cmd, payload)
+        for _ in range(3):
+            for f in frames:
+                if f[:1] == bytes([CivCodec.NG]):
+                    raise ProtocolError(f"{self.model} rejected the command (NG). Check the "
+                                        "CI-V address in the radio's menu.")
+                if f[:1] == cmd[:1] and len(f) >= min_len:
+                    return f
+            try:  # a stray OK or an unsolicited (transceive) frame came first
+                frames = self._query_more()
+            except ProtocolError:
+                break
+        raise ProtocolError(f"{self.model}: no valid reply to command {cmd.hex()} (check "
+                            "the CI-V address and baud rate in the radio's menu)")
+
+    def _query_more(self) -> list[bytes]:
+        frames: list[bytes] = []
+        buffer = b""
+        for _ in range(8):
+            chunk = self._t.read(256, self._timeout)
+            if not chunk:
+                break
+            got, buffer = self._codec.split(buffer + chunk)
+            frames.extend(got)
+            if frames:
+                break
+        if not frames:
+            raise ProtocolError("no more frames")
+        return frames
+
     def _do_get_frequency(self) -> float:
-        return float(bcd_decode(self._query(CIV_READ_FREQ)[0][1:6]))
+        return float(bcd_decode(self._reply(CIV_READ_FREQ, min_len=6)[1:6]))
 
     def _do_set_mode(self, code: int) -> None:
         self._send(CIV_MODE, bytes([code, 0x01]))
 
     def _do_get_mode(self) -> int:
-        return self._query(CIV_READ_MODE)[0][1]
+        return self._reply(CIV_READ_MODE, min_len=2)[1]
 
     def _do_ptt(self, on: bool) -> None:
         self._send(CIV_PTT, b"\x00" + bytes([1 if on else 0]))
@@ -103,7 +135,7 @@ class IcomBase(RadioBase):
         raise ProtocolError(f"{self.model}: unknown mode code {code}")
 
     def _do_memory_read(self, channel: int) -> Memory:
-        body = self._query(CIV_MEM_READ, bcd_encode(channel, 2) + b"\x01")[0]
+        body = self._reply(CIV_MEM_READ, bcd_encode(channel, 2) + b"\x01", min_len=9)
         if len(body) < 9:
             raise ProtocolError(f"{self.model}: short memory reply")
         label = body[12:21].rstrip(b"\xff").decode("ascii", "replace")
@@ -113,7 +145,7 @@ class IcomBase(RadioBase):
         self._send(CIV_MEM_READ, bcd_encode(channel, 2) + b"\x00")
 
     def _do_squelch_open(self):
-        reply = self._query(CIV_METER, b"\x03")[0]
+        reply = self._reply(CIV_METER, b"\x03", min_len=3)
         return len(reply) > 2 and reply[2] != 0x00
 
     def set_filter(self, name: str) -> None:

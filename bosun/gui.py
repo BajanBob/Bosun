@@ -631,11 +631,17 @@ class BosunApp(ttk.Frame):
             from .sources import RTL_TCP_DEFAULT, list_sources
             if entry["source"] == "rtl_tcp":
                 return RTL_TCP_DEFAULT
-            return sdrcat.match_source(entry, list_sources())
+            name = sdrcat.match_source(entry, list_sources())
+            if name is None and entry["source"] == "rtlsdr":
+                from .sdr.diagnose import rtl_diagnosis
+                self._rtl_why = rtl_diagnosis()[1]
+            return name
 
         def done(name):
             if not name:
-                self.say(f"No {entry['model']} found. Plug it in (on Windows install the "
+                why = getattr(self, "_rtl_why", "")
+                self.say(why.replace("press Look again", "press Connect again") if why else
+                         f"No {entry['model']} found. Plug it in (on Windows install the "
                          "WinUSB driver with Zadig once), then press Connect again.")
                 return
             self.nb.select(self.spectrum)

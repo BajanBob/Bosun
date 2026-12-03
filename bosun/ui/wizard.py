@@ -322,8 +322,17 @@ class SetupWizard(tk.Toplevel):
             self.sdr.set(demo)
         found: list[list[str]] = []
 
+        diag: list[str] = []
+
         def probe():
-            found.append(list_sources())
+            from ..sdr.diagnose import rtl_diagnosis
+
+            names = list_sources()
+            try:
+                diag.append(rtl_diagnosis()[1])
+            except Exception as exc:
+                diag.append(f"Could not check for an RTL-SDR ({exc}).")
+            found.append(names)
 
         def fill():
             if not self.winfo_exists():
@@ -333,20 +342,33 @@ class SetupWizard(tk.Toplevel):
                 return
             names = found[0]
             src_box.configure(values=names)
-            real = [n for n in names if n != demo]
+            # rtl_tcp is always offered (a network server), so it is not a "found" SDR.
+            real = [n for n in names if n != demo and not n.startswith("rtl_tcp")]
             if real and self.sdr.get() == demo:
                 self.sdr.set(real[0])
-            self.sub.configure(text=f"Found {len(real)} SDR(s)." if real else
-                               "No SDR found: Demo is selected. You can add one later.")
+            self.sub.configure(text=(f"Found {len(real)} SDR(s)." if real else
+                                     "No SDR plugged in was found: Demo is selected."))
+            if diag:
+                rtl_note.configure(text="RTL-SDR: " + diag[0])
 
-        self.sub.configure(text="Looking for SDRs...")
-        threading.Thread(target=probe, daemon=True, name="wizard-sdr").start()
-        self.after(150, fill)
+        def look():
+            found.clear()
+            diag.clear()
+            self.sub.configure(text="Looking for SDRs...")
+            rtl_note.configure(text="RTL-SDR: checking...")
+            threading.Thread(target=probe, daemon=True, name="wizard-sdr").start()
+            self.after(150, fill)
         ttk.Label(box, foreground="#555", wraplength=480, justify="left", text=(
             "RTL-SDR dongles work out of the box on Windows once the WinUSB driver is "
             "installed with Zadig; on Linux, unplug and replug after installing. Other "
-            "SDRs work through SoapySDR. 'Demo' simulates a busy band.")).grid(
+            "SDRs work through SoapySDR. 'rtl_tcp' is for a dongle shared over the "
+            "network. 'Demo' simulates a busy band.")).grid(
             row=1, column=0, columnspan=2, sticky="w")
+        rtl_note = ttk.Label(box, foreground="#9a5b00", wraplength=480, justify="left",
+                             text="RTL-SDR: checking...")
+        rtl_note.grid(row=5, column=0, columnspan=2, sticky="w", pady=(PAD, 0))
+        ttk.Button(box, text="Look again", command=look).grid(row=6, column=0, sticky="w")
+        look()
         ttk.Label(box, text="Radio audio input").grid(row=2, column=0, sticky="w", pady=4)
         try:
             from ..recorder import input_devices
@@ -401,12 +423,18 @@ class SetupWizard(tk.Toplevel):
                     st = ctl.connect(model, host, port)
                 else:
                     st = ctl.connect_serial(model, ep.get("port") or "", ep.get("baud"))
-                freq = st.get("frequency")
-                ok = isinstance(freq, float)
-                msg = (f"Success: the radio answered, {freq / 1e6:.6f} MHz {st.get('mode')}."
-                       if ok else f"The port opened but the radio did not answer ({freq}). "
-                       "Check the baud rate and that CAT / CI-V is enabled in the radio's "
-                       "menu.")
+                freq, mode = st.get("frequency"), str(st.get("mode", ""))
+                ok = (isinstance(freq, float) and freq > 0
+                      and not mode.startswith("err"))
+                if ok:
+                    msg = f"Success: the radio answered, {freq / 1e6:.6f} MHz {mode}."
+                else:
+                    detail = mode[4:].strip() if mode.startswith("err") else str(freq)
+                    msg = ("The port opened but the radio did not give a proper answer "
+                           f"({detail}). Check the baud rate matches the radio, that CAT / "
+                           "CI-V is on in its menu, and for Icom that the CI-V address is "
+                           "the default and 'CI-V USB Echo Back' / 'CI-V Transceive' "
+                           "settings have not been changed.")
             except Exception as exc:
                 msg = f"Could not connect: {exc}"
             finally:

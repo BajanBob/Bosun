@@ -40,7 +40,7 @@ def test_kenwood_round_trip_and_busy():
 def test_icom_addresses():
     t = NullTransport()
     IC7300(t).set_frequency(7_100_000)
-    assert t.written == b"\xfe\xfe\x94\x00\x00\x00\x10\x07\x00\xfd"
+    assert t.written == b"\xfe\xfe\x94\xe0\x00\x00\x00\x10\x07\x00\xfd"
     t = NullTransport()
     ICR8600(t).set_frequency(121_500_000)
     assert t.written[2] == 0x96
