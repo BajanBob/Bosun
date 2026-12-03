@@ -82,7 +82,7 @@ def test_pass_fit_predicts_closest_approach():
     shift = -amp * u / np.sqrt(1 + u * u) + np.random.default_rng(0).normal(0, 30, len(t))
     fit = tracking.fit_pass(t, shift)
     assert fit is not None and abs(fit[0] - tca) < 10
-    hist = [(ti, 145.8e6 + si, 20.0) for ti, si in zip(t, shift)]
+    hist = [(ti, 145.8e6 + si, 20.0) for ti, si in zip(t, shift, strict=True)]
     m = tracking.analyse(hist, true_hz=145.8e6)
     assert m.state == "approaching" and 10 < m.closest_in_s < 40
 
